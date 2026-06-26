@@ -18,6 +18,7 @@ export type LocalCacheConfig = {
 export class LocalCache<V extends {}> {
   private readonly config: LocalCacheConfig;
   private readonly cache: LRUCache<string, V>;
+  private readonly pendingLoads: Map<string, Promise<LocalCacheLoadResult<V>>> = new Map();
 
   constructor(config: LocalCacheConfig) {
     this.config = config;
@@ -113,7 +114,19 @@ export class LocalCache<V extends {}> {
       return loader();
     }
 
-    const result = await loader();
+    const inflight = this.pendingLoads.get(key);
+    if (inflight) {
+      this.record("stampede_prevented");
+      return inflight;
+    }
+
+    const loadPromise = loader().finally(() => {
+      this.pendingLoads.delete(key);
+    });
+
+    this.pendingLoads.set(key, loadPromise);
+
+    const result = await loadPromise;
     this.logDebug("Completed local cache load", {
       source: result.source ?? "unknown",
       cacheable: result.value !== undefined,
